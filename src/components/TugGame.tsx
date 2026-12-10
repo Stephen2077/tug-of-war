@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 type Team = "red" | "blue";
 const PULL = 4;
@@ -20,6 +20,18 @@ export default function TugGame() {
       return next;
     });
   }, []);
+
+  // CPU (blue): pulls at a random 5-8 taps/sec while the match runs.
+  useEffect(() => {
+    if (winner) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      applyPull("blue");
+      timer = setTimeout(tick, 1000 / (5 + Math.random() * 3));
+    };
+    timer = setTimeout(tick, 600);
+    return () => clearTimeout(timer);
+  }, [winner, applyPull]);
 
   const onTap = () => {
     if (winner) return;
@@ -68,7 +80,7 @@ export default function TugGame() {
       >
         {winner ? `${winner.toUpperCase()} WINS!` : "TAP! 点!"}
         <span className="mt-2 text-base font-medium opacity-80">
-          You are {myTeam.toUpperCase()}
+          You are {myTeam.toUpperCase()} · vs CPU
         </span>
       </button>
 
