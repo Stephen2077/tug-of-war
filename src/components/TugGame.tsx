@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import confetti from "canvas-confetti";
 import { supabase } from "@/lib/supabase";
+import Leaderboard from "@/components/Leaderboard";
 
 type Team = "red" | "blue";
 type PresenceMeta = { user_id: string; team?: Team; online_at: string };
@@ -18,6 +19,10 @@ export default function TugGame() {
   const [myTeam, setMyTeam] = useState<Team>("red");
   const channelRef = useRef<RealtimeChannel | null>(null);
   const remoteWinRef = useRef(false);
+  const userIdRef = useRef<string | null>(null);
+  const tapsRef = useRef(0);
+  const startRef = useRef(0);
+  const [boardKey, setBoardKey] = useState(0);
   const live = online >= 2;
 
   const applyPull = useCallback((team: Team) => {
@@ -31,6 +36,8 @@ export default function TugGame() {
 
   const resetLocal = useCallback(() => {
     remoteWinRef.current = false;
+    tapsRef.current = 0;
+    startRef.current = 0;
     setPos(0);
     setWinner(null);
   }, []);
@@ -55,6 +62,7 @@ export default function TugGame() {
       }
       if (cancelled) return;
       const me = userId;
+      userIdRef.current = me;
       const onlineAt = new Date().toISOString();
 
       channel = sb.channel("tug-room", {
@@ -127,6 +135,20 @@ export default function TugGame() {
     return () => timers.forEach(clearTimeout);
   }, [winner]);
 
+  // Record this player's own match row, then refresh the leaderboard.
+  useEffect(() => {
+    const sb = supabase;
+    if (!winner || !sb || !userIdRef.current) return;
+    const duration = startRef.current ? Date.now() - startRef.current : 0;
+    void sb
+      .from("matches")
+      .insert({ winner, mode: live ? "live" : "cpu", taps: tapsRef.current, duration_ms: duration })
+      .then(({ error }) => {
+        if (error) console.warn("match not saved", error.message);
+        setBoardKey((k) => k + 1);
+      });
+  }, [winner, live]);
+
   // Announce a locally detected win to the room.
   useEffect(() => {
     if (!winner || !live || remoteWinRef.current) return;
@@ -147,6 +169,8 @@ export default function TugGame() {
 
   const onTap = () => {
     if (winner) return;
+    if (!startRef.current) startRef.current = Date.now();
+    tapsRef.current += 1;
     applyPull(myTeam);
     if (live) {
       void channelRef.current?.send({ type: "broadcast", event: "pull", payload: { team: myTeam } });
@@ -161,7 +185,8 @@ export default function TugGame() {
   const markerLeft = 50 + pos / 2; // percent
 
   return (
-    <main className="flex h-dvh flex-col bg-zinc-950 text-white select-none">
+    <main className="min-h-dvh bg-zinc-950 text-white select-none">
+      <div className="flex h-dvh flex-col">
       <header className="px-4 pt-3 text-center">
         <h1 className="text-xl font-black tracking-tight">Tug of War · 全场拔河</h1>
         <p className="mt-1 text-sm text-zinc-300">
@@ -201,6 +226,9 @@ export default function TugGame() {
           You are {myTeam.toUpperCase()} · {live ? "Live" : "vs CPU"}
         </span>
       </button>
+      </div>
+
+      <Leaderboard refreshKey={boardKey} />
 
       {winner && (
         <div className="fixed inset-0 z-10 flex flex-col items-center justify-center gap-6 bg-black/70">
