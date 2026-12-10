@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import confetti from "canvas-confetti";
 import { supabase } from "@/lib/supabase";
 
 type Team = "red" | "blue";
@@ -110,6 +111,21 @@ export default function TugGame() {
     setPos(0);
     setWinner(null);
   }
+
+  // Cinematic fullscreen confetti in the winning team's colors.
+  useEffect(() => {
+    if (!winner) return;
+    const colors = winner === "red" ? ["#ef4444", "#fca5a5", "#fde047"] : ["#3b82f6", "#93c5fd", "#fde047"];
+    confetti({ particleCount: 180, spread: 100, startVelocity: 55, origin: { y: 0.6 }, colors, zIndex: 50 });
+    const timers = [250, 500, 800, 1100].map((t, i) =>
+      setTimeout(() => {
+        confetti({ particleCount: 90, angle: 60, spread: 70, origin: { x: 0, y: 0.7 }, colors, zIndex: 50 });
+        confetti({ particleCount: 90, angle: 120, spread: 70, origin: { x: 1, y: 0.7 }, colors, zIndex: 50 });
+        if (i === 3) confetti({ particleCount: 220, spread: 160, startVelocity: 45, origin: { y: 0.3 }, colors, scalar: 1.3, zIndex: 50 });
+      }, t),
+    );
+    return () => timers.forEach(clearTimeout);
+  }, [winner]);
 
   // Announce a locally detected win to the room.
   useEffect(() => {
