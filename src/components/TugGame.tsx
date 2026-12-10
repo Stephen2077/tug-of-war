@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { supabase } from "@/lib/supabase";
 
 type Team = "red" | "blue";
+type PresenceMeta = { user_id: string; team?: Team; online_at: string };
 const PULL = 4;
 const LIMIT = 100;
 
@@ -10,7 +13,11 @@ export default function TugGame() {
   // pos < 0 = rope pulled toward red (left); pos > 0 = toward blue (right)
   const [pos, setPos] = useState(0);
   const [winner, setWinner] = useState<Team | null>(null);
-  const myTeam: Team = "red";
+  const [online, setOnline] = useState(1);
+  const [myTeam, setMyTeam] = useState<Team>("red");
+  const channelRef = useRef<RealtimeChannel | null>(null);
+  const remoteWinRef = useRef(false);
+  const live = online >= 2;
 
   const applyPull = useCallback((team: Team) => {
     setPos((p) => {
@@ -21,9 +28,98 @@ export default function TugGame() {
     });
   }, []);
 
-  // CPU (blue): pulls at a random 5-8 taps/sec while the match runs.
+  const resetLocal = useCallback(() => {
+    remoteWinRef.current = false;
+    setPos(0);
+    setWinner(null);
+  }, []);
+
+  // Realtime: anonymous auth + presence teams + broadcast pulls.
   useEffect(() => {
-    if (winner) return;
+    const sb = supabase;
+    if (!sb) return;
+    let cancelled = false;
+    let channel: RealtimeChannel | null = null;
+
+    (async () => {
+      const { data: sess } = await sb.auth.getSession();
+      let userId = sess.session?.user.id;
+      if (!userId) {
+        const { data, error } = await sb.auth.signInAnonymously();
+        if (error || !data.user) {
+          console.warn("anonymous sign-in failed, staying single-player", error);
+          return;
+        }
+        userId = data.user.id;
+      }
+      if (cancelled) return;
+      const me = userId;
+      const onlineAt = new Date().toISOString();
+
+      channel = sb.channel("tug-room", {
+        config: { presence: { key: me }, broadcast: { self: false } },
+      });
+      channelRef.current = channel;
+
+      channel
+        .on("presence", { event: "sync" }, () => {
+          const state = channel!.presenceState<PresenceMeta>();
+          const byUser = new Map<string, PresenceMeta>();
+          for (const metas of Object.values(state)) {
+            for (const m of metas) if (!byUser.has(m.user_id)) byUser.set(m.user_id, m);
+          }
+          const users = [...byUser.values()].sort(
+            (a, b) => a.online_at.localeCompare(b.online_at) || a.user_id.localeCompare(b.user_id),
+          );
+          setOnline(Math.max(1, users.length));
+          const idx = users.findIndex((u) => u.user_id === me);
+          const team: Team = idx >= 0 && idx % 2 === 1 ? "blue" : "red";
+          setMyTeam((prev) => {
+            if (prev !== team) void channel!.track({ user_id: me, team, online_at: onlineAt });
+            return team;
+          });
+        })
+        .on("broadcast", { event: "pull" }, ({ payload }) => {
+          if (payload?.team === "red" || payload?.team === "blue") applyPull(payload.team);
+        })
+        .on("broadcast", { event: "win" }, ({ payload }) => {
+          if (payload?.team === "red" || payload?.team === "blue") {
+            remoteWinRef.current = true;
+            setWinner((w) => w ?? payload.team);
+          }
+        })
+        .on("broadcast", { event: "reset" }, () => resetLocal())
+        .subscribe(async (status) => {
+          if (status === "SUBSCRIBED") {
+            await channel!.track({ user_id: me, team: "red", online_at: onlineAt });
+          }
+        });
+    })();
+
+    return () => {
+      cancelled = true;
+      channelRef.current = null;
+      if (channel) void sb.removeChannel(channel);
+    };
+  }, [applyPull, resetLocal]);
+
+  // Switching between CPU and live mode starts a fresh match.
+  const [prevLive, setPrevLive] = useState(live);
+  if (prevLive !== live) {
+    setPrevLive(live);
+    setPos(0);
+    setWinner(null);
+  }
+
+  // Announce a locally detected win to the room.
+  useEffect(() => {
+    if (!winner || !live || remoteWinRef.current) return;
+    void channelRef.current?.send({ type: "broadcast", event: "win", payload: { team: winner } });
+  }, [winner, live]);
+
+  // CPU (blue): pulls at a random 5-8 taps/sec, only in single-player.
+  useEffect(() => {
+    if (winner || live) return;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       applyPull("blue");
@@ -31,16 +127,19 @@ export default function TugGame() {
     };
     timer = setTimeout(tick, 600);
     return () => clearTimeout(timer);
-  }, [winner, applyPull]);
+  }, [winner, live, applyPull]);
 
   const onTap = () => {
     if (winner) return;
     applyPull(myTeam);
+    if (live) {
+      void channelRef.current?.send({ type: "broadcast", event: "pull", payload: { team: myTeam } });
+    }
   };
 
   const reset = () => {
-    setPos(0);
-    setWinner(null);
+    resetLocal();
+    if (live) void channelRef.current?.send({ type: "broadcast", event: "reset", payload: {} });
   };
 
   const markerLeft = 50 + pos / 2; // percent
@@ -53,9 +152,12 @@ export default function TugGame() {
           Tap as fast as you can to pull the rope to your side — first past the line wins!
         </p>
         <p className="text-sm text-zinc-400">狂点屏幕把绳子拉到你这边，先过线的赢</p>
+        <p className="mt-1 text-xs font-semibold text-amber-300">
+          {live ? `Live: ${online} players` : "vs CPU"} · online {online}
+        </p>
       </header>
 
-      <section className="relative mx-4 mt-4 h-28 overflow-hidden rounded-2xl">
+      <section className="relative mx-4 mt-3 h-28 shrink-0 overflow-hidden rounded-2xl">
         <div className="absolute inset-y-0 left-0 w-1/2 bg-red-600/30" />
         <div className="absolute inset-y-0 right-0 w-1/2 bg-blue-600/30" />
         <div className="absolute inset-y-0 left-0 w-[2%] bg-red-500" />
@@ -73,14 +175,14 @@ export default function TugGame() {
       <button
         type="button"
         onPointerDown={onTap}
-        className={`m-4 flex flex-1 touch-manipulation flex-col items-center justify-center rounded-3xl text-3xl font-black active:scale-[0.98] ${
+        className={`m-4 flex min-h-48 flex-1 touch-manipulation flex-col items-center justify-center rounded-3xl text-3xl font-black active:scale-[0.98] ${
           myTeam === "red" ? "bg-red-600" : "bg-blue-600"
         }`}
         style={{ touchAction: "manipulation" }}
       >
         {winner ? `${winner.toUpperCase()} WINS!` : "TAP! 点!"}
         <span className="mt-2 text-base font-medium opacity-80">
-          You are {myTeam.toUpperCase()} · vs CPU
+          You are {myTeam.toUpperCase()} · {live ? "Live" : "vs CPU"}
         </span>
       </button>
 
